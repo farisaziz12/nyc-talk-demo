@@ -1,78 +1,223 @@
-import Image from "next/image";
-import { Geist, Geist_Mono } from "next/font/google";
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
+import { useState, useEffect } from 'react';
+import { useRouter } from 'next/router';
+import Head from 'next/head';
+import Link from 'next/link';
+import type { Metrics, Distribution } from '../lib/metrics/types';
+import { fetchRaw } from '../lib/fetchers/raw';
+import { fetchBff } from '../lib/fetchers/bff';
+import { createMeasuredPersister } from '../lib/query/persistence';
+import Controls from '../components/Controls';
+import MetricsCard from '../components/MetricsCard';
+import DistributionChart from '../components/DistributionChart';
+import CompareBanner from '../components/CompareBanner';
 
 export default function Home() {
+  const router = useRouter();
+
+  // Controls state
+  const [assumedICWSegments, setAssumedICWSegments] = useState(10);
+  const [mssBytes, setMssBytes] = useState(1460);
+  const [delayMs, setDelayMs] = useState(0);
+  const [jitter, setJitter] = useState(false);
+  const [bloat, setBloat] = useState(true);
+  const [distributionMode, setDistributionMode] = useState<'month' | 'day'>('month');
+
+  // Results state
+  const [rawMetrics, setRawMetrics] = useState<Metrics | null>(null);
+  const [rawDistribution, setRawDistribution] = useState<Distribution | null>(null);
+  const [rawLoading, setRawLoading] = useState(false);
+
+  const [bffMetrics, setBffMetrics] = useState<Metrics | null>(null);
+  const [bffDistribution, setBffDistribution] = useState<Distribution | null>(null);
+  const [bffLoading, setBffLoading] = useState(false);
+
+  // Persisters
+  const [rawPersister] = useState(() => createMeasuredPersister('raw'));
+  const [bffPersister] = useState(() => createMeasuredPersister('bff'));
+
+  // Load state from URL query params
+  useEffect(() => {
+    if (router.isReady) {
+      const { delayMs: qDelayMs, bloat: qBloat, assumedICW, mss } = router.query;
+
+      if (qDelayMs) {
+        const parsed = parseInt(qDelayMs as string, 10);
+        if (!isNaN(parsed)) setDelayMs(parsed);
+      }
+
+      if (qBloat !== undefined) {
+        setBloat(qBloat === '1');
+      }
+
+      if (assumedICW) {
+        const parsed = parseInt(assumedICW as string, 10);
+        if (!isNaN(parsed)) setAssumedICWSegments(parsed);
+      }
+
+      if (mss) {
+        const parsed = parseInt(mss as string, 10);
+        if (!isNaN(parsed)) setMssBytes(parsed);
+      }
+    }
+  }, [router.isReady, router.query]);
+
+  const handleRunRaw = async () => {
+    setRawLoading(true);
+    try {
+      const result = await fetchRaw({
+        bloat,
+        delayMs,
+        jitter,
+        assumedICWSegments,
+        mssBytes,
+        persister: rawPersister,
+      });
+      setRawMetrics(result.metrics);
+      setRawDistribution(result.distribution);
+    } catch (error) {
+      console.error('Failed to fetch raw:', error);
+      alert('Failed to fetch raw data. Check console for details.');
+    } finally {
+      setRawLoading(false);
+    }
+  };
+
+  const handleRunBff = async () => {
+    setBffLoading(true);
+    try {
+      const result = await fetchBff({
+        bloat,
+        delayMs,
+        jitter,
+        assumedICWSegments,
+        mssBytes,
+        persister: bffPersister,
+      });
+      setBffMetrics(result.metrics);
+      setBffDistribution(result.distribution);
+    } catch (error) {
+      console.error('Failed to fetch BFF:', error);
+      alert('Failed to fetch BFF data. Check console for details.');
+    } finally {
+      setBffLoading(false);
+    }
+  };
+
+  const handleResetCaches = () => {
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('tanstack-query-raw');
+      localStorage.removeItem('tanstack-query-bff');
+      setRawMetrics(null);
+      setRawDistribution(null);
+      setBffMetrics(null);
+      setBffDistribution(null);
+      alert('Caches cleared!');
+    }
+  };
+
   return (
-    <div
-      className={`${geistSans.className} ${geistMono.className} flex min-h-screen items-center justify-center bg-zinc-50 font-sans dark:bg-black`}
-    >
-      <main className="flex min-h-screen w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the index.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=default-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=default-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+    <>
+      <Head>
+        <title>Dark Arts of Caching - Raw vs BFF Demo</title>
+        <meta name="description" content="Compare Raw vs BFF data fetching strategies" />
+      </Head>
+
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900 py-8 px-4">
+        <div className="max-w-7xl mx-auto">
+          {/* Header */}
+          <header className="mb-8">
+            <h1 className="text-4xl font-bold text-gray-900 dark:text-gray-100 mb-2">
+              Dark Arts of Caching
+            </h1>
+            <p className="text-gray-600 dark:text-gray-400">
+              Compare Raw Mode (5× bloated requests) vs BFF Mode (1× slim request)
+            </p>
+            <div className="mt-2">
+              <Link
+                href="/experiments"
+                className="text-blue-600 dark:text-blue-400 hover:underline text-sm"
+              >
+                → View Micro-Benchmarks
+              </Link>
+            </div>
+          </header>
+
+          {/* Controls */}
+          <Controls
+            assumedICWSegments={assumedICWSegments}
+            setAssumedICWSegments={setAssumedICWSegments}
+            mssBytes={mssBytes}
+            setMssBytes={setMssBytes}
+            delayMs={delayMs}
+            setDelayMs={setDelayMs}
+            jitter={jitter}
+            setJitter={setJitter}
+            bloat={bloat}
+            setBloat={setBloat}
+            distributionMode={distributionMode}
+            setDistributionMode={setDistributionMode}
+            onRunRaw={handleRunRaw}
+            onRunBff={handleRunBff}
+            onResetCaches={handleResetCaches}
+            rawLoading={rawLoading}
+            bffLoading={bffLoading}
+          />
+
+          {/* Comparison Banner */}
+          <CompareBanner rawMetrics={rawMetrics} bffMetrics={bffMetrics} />
+
+          {/* Two-column layout */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
+            {/* Raw Mode Column */}
+            <div className="space-y-4 sm:space-y-6">
+              <div className="flex items-center gap-2">
+                <span className="text-2xl sm:text-3xl">🔴</span>
+                <h2 className="text-xl sm:text-2xl font-bold text-purple-600 dark:text-purple-400">
+                  Raw Mode
+                </h2>
+              </div>
+              <p className="text-sm text-gray-600 dark:text-gray-400 -mt-2">
+                5 parallel requests with bloated payloads
+              </p>
+              <MetricsCard
+                title="Raw Metrics"
+                metrics={rawMetrics}
+                loading={rawLoading}
+                colorScheme="purple"
+              />
+              <DistributionChart
+                distribution={rawDistribution}
+                mode={distributionMode}
+                title="Birthday Distribution (Raw)"
+              />
+            </div>
+
+            {/* BFF Mode Column */}
+            <div className="space-y-4 sm:space-y-6">
+              <div className="flex items-center gap-2">
+                <span className="text-2xl sm:text-3xl">🟢</span>
+                <h2 className="text-xl sm:text-2xl font-bold text-green-600 dark:text-green-400">
+                  BFF Mode
+                </h2>
+              </div>
+              <p className="text-sm text-gray-600 dark:text-gray-400 -mt-2">
+                1 optimized request with server-side aggregation
+              </p>
+              <MetricsCard
+                title="BFF Metrics"
+                metrics={bffMetrics}
+                loading={bffLoading}
+                colorScheme="green"
+              />
+              <DistributionChart
+                distribution={bffDistribution}
+                mode={distributionMode}
+                title="Birthday Distribution (BFF)"
+              />
+            </div>
+          </div>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=default-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs/pages/getting-started?utm_source=create-next-app&utm_medium=default-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+      </div>
+    </>
   );
 }
